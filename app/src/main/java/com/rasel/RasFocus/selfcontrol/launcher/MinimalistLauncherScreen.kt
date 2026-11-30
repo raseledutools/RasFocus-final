@@ -130,7 +130,7 @@ private val DEFAULT_WORDS = listOf(
     WordPair("Resilient",   "স্থিতিস্থাপক / দৃঢ়",    "She remained resilient despite the setbacks."),
     WordPair("Eloquent",    "বাগ্মী / সুবক্তা",      "His eloquent speech moved the crowd."),
     WordPair("Tenacious",   "অদম্য / একগুঁয়ে",       "A tenacious student never gives up."),
-    WordPair("Pragmatic",   "ব্যবহারিক / বাস্তববাদী", "Take a pragmatic approach to problems."),
+    WordPair("Pragmatici",   "ব্যবহারিক / বাস্তববাদী", "Take a pragmatic approach to problems."),
     WordPair("Meticulous",  "সুক্ষ্মদৃষ্টি / নিখুঁত", "She was meticulous in her research."),
     WordPair("Ambiguous",   "দ্ব্যর্থবোধক",           "The contract had ambiguous terms."),
     WordPair("Diligent",    "পরিশ্রমী",               "Diligent effort yields great results."),
