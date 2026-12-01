@@ -1845,6 +1845,12 @@ fun ChatsTab(
         .getChatPreviews()
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
+    // Drive এ backup আছে এমন chat গুলোর mobile set — chat list এ icon দেখানোর জন্য
+    val driveBackedUpMobiles = remember(cachedPreviews) {
+        cachedPreviews.filter { !it.driveArchiveFolderId.isNullOrEmpty() }
+            .map { it.contactMobile }.toSet()
+    }
+
     // Room cache থেকে latestMessages ও unreadCounts pre-populate
     // এতে app open এ সাথে সাথে last message দেখা যায় — Firestore wait করতে হয় না
     LaunchedEffect(cachedPreviews) {
@@ -2110,6 +2116,7 @@ fun ChatsTab(
                     isSelected = selectedContact?.mobile == user.mobile,
                     currentUserMobile = currentUser.mobile,
                     isLanAvailable = lanDiscoveredUsers.any { it.mobile == user.mobile },
+                    isDriveBackedUp = driveBackedUpMobiles.contains(user.mobile),
                     onClick = { onContactSelect(user) }
                 )
                 HorizontalDivider(color = RasGramTheme.DividerColor, thickness = 0.5.dp, modifier = Modifier.padding(start = 80.dp))
@@ -2271,6 +2278,7 @@ fun ContactItem(
     isSelected: Boolean,
     currentUserMobile: String,
     isLanAvailable: Boolean = false,
+    isDriveBackedUp: Boolean = false,
     onClick: () -> Unit
 ) {
     val isOnline = user.lastActive > System.currentTimeMillis() - ONLINE_THRESHOLD_MS
@@ -2335,6 +2343,16 @@ fun ContactItem(
                             "📶",
                             fontSize = 12.sp
                         )
+                    }
+                    // Drive backup icon — chat Google Drive এ backup থাকলে দেখাবে
+                    if (isDriveBackedUp) {
+                        Icon(
+                            Icons.Default.CloudDone,
+                            contentDescription = "Backed up to Drive",
+                            modifier = Modifier.size(14.dp).padding(end = 2.dp),
+                            tint = RasGramTheme.Green
+                        )
+                        Spacer(Modifier.width(4.dp))
                     }
                     // Time — red for missed call, green for unread, muted otherwise
                     Text(
