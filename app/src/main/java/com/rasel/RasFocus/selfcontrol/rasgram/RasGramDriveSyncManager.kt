@@ -46,11 +46,6 @@ import com.google.api.services.drive.DriveScopes
 import com.google.api.services.drive.model.File as DriveFile
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -60,7 +55,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URL
-import java.util.concurrent.atomic.AtomicInteger
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -68,12 +62,6 @@ private const val TAG            = "RasGramDriveSync"
 private const val SYNC_WORK_NAME = "RasGramDriveSync"
 private const val NOTIF_CHANNEL  = "rasgram_drive_sync"
 private const val NOTIF_ID       = 9902
-
-// Upload speed tuning
-private const val CHAT_PARALLELISM    = 3
-private const val MEDIA_PARALLELISM   = 4
-private const val DIRECT_UPLOAD_MAX   = 5L * 1024 * 1024      // ≤5MB → single request
-private const val UPLOAD_CHUNK_SIZE   = 8 * 1024 * 1024       // বড় file এ 8MB chunk
 
 // Drive folder structure
 private const val ROOT_FOLDER    = "RasFocus+"
@@ -420,76 +408,34 @@ object RasGramDriveSyncEngine {
         var cldDeleted    = 0
 
         val mediaMessages = allMessages.filter { !it.fileUrl.isNullOrEmpty() && !it.isDeleted }
+        mediaMessages.forEach { msg ->
+            val url  = msg.fileUrl ?: return@forEach
+            val name = msg.fileName ?: "media_${msg.timestamp}"
+            try {
+                val alreadyInDrive = driveFileExists(drive, mediaFolderId, name)
+                if (!alreadyInDrive) {
+                    val conn = URL(url).openConnection().apply { connect() }
+                    val mime = msg.fileType ?: "application/octet-stream"
+                    val meta = DriveFile().apply { this.name = name; parents = listOf(mediaFolderId) }
+                    drive.files().create(meta, InputStreamContent(mime, conn.getInputStream()))
+                        .setFields("id").execute()
+                    mediaUploaded++
+                    Log.d(TAG, "Media uploaded: $name")
+                }
 
-        // এক call এ media folder এর সব file name — প্রতি file এ আলাদা list query লাগবে না
-        val existingMedia: MutableSet<String> = if (mediaMessages.isEmpty()) mutableSetOf() else try {
-            val names = mutableSetOf<String>()
-            var pageToken: String? = null
-            do {
-                val res = drive.files().list()
-                    .setQ("'$mediaFolderId' in parents and trashed = false")
-                    .setFields("nextPageToken, files(name)")
-                    .setPageSize(1000).setPageToken(pageToken).execute()
-                res.files?.forEach { f -> f.name?.let { names.add(it) } }
-                pageToken = res.nextPageToken
-            } while (pageToken != null)
-            java.util.Collections.synchronizedSet(names)
-        } catch (e: Exception) {
-            Log.w(TAG, "Media list failed, falling back: ${e.message}")
-            java.util.Collections.synchronizedSet(mutableSetOf<String>())
-        }
-
-        val mediaCounter = AtomicInteger(0)
-        val cldCounter   = AtomicInteger(0)
-        val mediaGate    = Semaphore(MEDIA_PARALLELISM)
-
-        coroutineScope {
-            mediaMessages.map { msg ->
-                async(Dispatchers.IO) {
-                    mediaGate.withPermit {
-                        val url  = msg.fileUrl ?: return@withPermit
-                        val name = msg.fileName ?: "media_${msg.timestamp}"
-                        try {
-                            if (!existingMedia.contains(name)) {
-                                val conn = URL(url).openConnection().apply {
-                                    connectTimeout = 15_000; readTimeout = 60_000; connect()
-                                }
-                                val mime = msg.fileType ?: "application/octet-stream"
-                                val meta = DriveFile().apply { this.name = name; parents = listOf(mediaFolderId) }
-                                conn.getInputStream().buffered(256 * 1024).use { input ->
-                                    val content = InputStreamContent(mime, input)
-                                    val len = conn.contentLengthLong
-                                    if (len > 0) content.setLength(len)
-                                    val req = drive.files().create(meta, content).setFields("id")
-                                    req.getMediaHttpUploader().apply {
-                                        // ছোট file → এক request এ (resumable handshake বাদ), বড় file → বড় chunk
-                                        if (len in 1..DIRECT_UPLOAD_MAX) setDirectUploadEnabled(true)
-                                        else setChunkSize(UPLOAD_CHUNK_SIZE)
-                                    }
-                                    req.execute()
-                                }
-                                existingMedia.add(name)
-                                mediaCounter.incrementAndGet()
-                                Log.d(TAG, "Media uploaded: $name")
-                            }
-
-                            // ── SAFE DELETE: Drive এ আছে confirm → তারপর Cloudinary delete ──
-                            if (existingMedia.contains(name)) {
-                                val pubId = extractCloudinaryPublicId(url)
-                                if (pubId != null) {
-                                    val resType = cloudinaryResourceType(msg.fileType)
-                                    if (deleteFromCloudinary(pubId, resType)) cldCounter.incrementAndGet()
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Media processing failed for $name: ${e.message}")
-                        }
+                // ── SAFE DELETE: Drive এ আছে confirm → তারপর Cloudinary delete ──
+                val confirmedInDrive = alreadyInDrive || driveFileExists(drive, mediaFolderId, name)
+                if (confirmedInDrive) {
+                    val pubId = extractCloudinaryPublicId(url)
+                    if (pubId != null) {
+                        val resType = cloudinaryResourceType(msg.fileType)
+                        if (deleteFromCloudinary(pubId, resType)) cldDeleted++
                     }
                 }
-            }.awaitAll()
+            } catch (e: Exception) {
+                Log.w(TAG, "Media processing failed for $name: ${e.message}")
+            }
         }
-        mediaUploaded = mediaCounter.get()
-        cldDeleted    = cldCounter.get()
 
         // ── SAFE DELETE: Drive JSON confirm → Firestore delete ───────────
         // Drive এ file আছে নিশ্চিত (আমরাই মাত্র upsert করলাম), তাই safe
@@ -585,32 +531,14 @@ object RasGramDriveSyncEngine {
             var totalCld   = 0; var totalDownloaded = 0
 
             // ── Phase 1: UPLOAD (Room → Drive) ────────────────────────────
-            val doneCount = AtomicInteger(0)
-            val chatGate  = Semaphore(CHAT_PARALLELISM)
-            val statsLock = Any()
-            coroutineScope {
-                previews.map { preview ->
-                    async(Dispatchers.IO) {
-                        chatGate.withPermit {
-                            // Incremental: শেষ sync এর পর নতুন message না থাকলে skip
-                            val upToDate = !preview.driveArchiveFolderId.isNullOrEmpty() &&
-                                preview.lastArchiveTime >= preview.lastTimestamp
-                            val chatId = repo.messageDao.getChatIdByContactMobile(preview.contactMobile)
-                            if (chatId != null && !upToDate) {
-                                val (msgs, media, cld) = uploadChat(
-                                    drive, rasGramFolder, chatId, preview.contactMobile, repo, db
-                                ) { label -> Log.d(TAG, label) }
-                                if (msgs > 0) synchronized(statsLock) {
-                                    totalChats++; totalMsgs += msgs; totalMedia += media; totalCld += cld
-                                }
-                            }
-                            onProgress(
-                                doneCount.incrementAndGet(), total,
-                                "Uploading: ${preview.contactName.ifBlank { preview.contactMobile }}"
-                            )
-                        }
-                    }
-                }.awaitAll()
+            for ((idx, preview) in previews.withIndex()) {
+                val chatId = repo.messageDao.getChatIdByContactMobile(preview.contactMobile)
+                    ?: continue
+                onProgress(idx + 1, total, "Uploading: ${preview.contactName.ifBlank { preview.contactMobile }}")
+                val (msgs, media, cld) = uploadChat(
+                    drive, rasGramFolder, chatId, preview.contactMobile, repo, db
+                ) { label -> Log.d(TAG, label) }
+                if (msgs > 0) { totalChats++; totalMsgs += msgs; totalMedia += media; totalCld += cld }
             }
 
             // ── Phase 2: DOWNLOAD (Drive → Room, missing chats only) ──────
