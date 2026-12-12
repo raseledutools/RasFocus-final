@@ -204,7 +204,8 @@ fun StudyLauncherHome(
     onLongPressBtnLeft:    () -> Unit,
     onLongPressBtnRight:   () -> Unit,
     onReorder:          (List<AppInfo>) -> Unit = {},
-    onShowAllApps:      () -> Unit = {}
+    onShowAllApps:      () -> Unit = {},
+    canScrollUpRef:     Array<() -> Boolean>? = null
 ) {
     val prefs = remember { context.getSharedPreferences(SL_PREFS, Context.MODE_PRIVATE) }
 
@@ -264,6 +265,7 @@ fun StudyLauncherHome(
     }
 
     val scroll = rememberScrollState()
+    SideEffect { canScrollUpRef?.set(0) { scroll.value > 0 } }
     val scope  = rememberCoroutineScope()
 
     // Swipe constants (same sensitivity as main launcher)

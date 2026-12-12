@@ -273,6 +273,9 @@ fun MinimalistLauncherScreen(navController: NavController? = null) {
     // Fast swipe threshold — px/ms: above this velocity always snap regardless of distance
     val FAST_SWIPE_VELOCITY_PX_MS = 0.25f // ~250 px/s — more responsive to quick flicks
 
+    // home list উপরে scroll করা থাকলে swipe down আগে list কে scroll করবে
+    val homeCanScrollUp = remember { arrayOf<() -> Boolean>({ false }) }
+
     val gestureActiveRef = remember { androidx.compose.runtime.mutableStateOf(false) }
 
     LaunchedEffect(showSidebar) {
@@ -324,6 +327,41 @@ fun MinimalistLauncherScreen(navController: NavController? = null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                // ── Swipe down যেকোনো জায়গায় → notification panel ──
+                // Initial pass: app list / বাটন event খেয়ে ফেলার আগেই gesture ধরা হয়
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
+                        if (showSidebar || showSettings || longPressedApp != null ||
+                            pickerSlot != PickerSlot.NONE || homeCanScrollUp[0]()
+                        ) return@awaitEachGesture
+
+                        val slop = viewConfiguration.touchSlop
+                        var opened = false
+                        while (true) {
+                            val event = awaitPointerEvent(pass)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (opened) {
+                                // বাকি gesture consume — যাতে নিচের app launch / scroll না হয়
+                                event.changes.forEach { it.consume() }
+                                if (!change.pressed) break
+                                continue
+                            }
+                            if (!change.pressed || event.changes.size > 1) break
+                            // long press হয়ে গেলে সেটা app reorder drag, notification না
+                            if (change.uptimeMillis - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis) break
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (dy < -slop || (abs(dx) > slop && abs(dx) > abs(dy))) break
+                            if (dy > 48.dp.toPx() && dy > abs(dx) * 1.5f) {
+                                opened = true
+                                change.consume()
+                                expandNotificationPanel(context)
+                            }
+                        }
+                    }
+                }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -397,13 +435,6 @@ fun MinimalistLauncherScreen(navController: NavController? = null) {
                                             }
                                             showSidebar = false; query = ""
                                         }
-                                        !sidebarWasOpen && totalY > 80f && abs(totalX) < 40f -> {
-                                            // Swipe down → notification panel
-                                            try {
-                                                val sb = context.getSystemService("statusbar")
-                                                sb?.javaClass?.getMethod("expandNotificationsPanel")?.invoke(sb)
-                                            } catch (_: Exception) {}
-                                        }
                                     }
                                 }
                                 break
@@ -465,6 +496,7 @@ fun MinimalistLauncherScreen(navController: NavController? = null) {
                 onLongPressBtnLeft     = { pickerSlot = PickerSlot.BTN_LEFT },
                 onLongPressBtnRight    = { pickerSlot = PickerSlot.BTN_RIGHT },
                 onShowAllApps  = { showSidebar = true },
+                canScrollUpRef = homeCanScrollUp,
                 onReorder = { reorderedApps ->
                     val newOrder = reorderedApps.map { it.packageName }.toMutableList()
                     pinnedPkgs = newOrder
@@ -476,6 +508,7 @@ fun MinimalistLauncherScreen(navController: NavController? = null) {
             )
         } else {
             HomeScreen(
+                canScrollUpRef     = homeCanScrollUp,
                 timeState          = timeState,
                 battery            = battery,
                 isCharging         = isCharging,
@@ -693,12 +726,14 @@ fun HomeScreen(
     onLongPressClockRing: () -> Unit,
     onLongPressBtnLeft:   () -> Unit,
     onLongPressBtnRight:  () -> Unit,
-    onReorder:            (List<AppInfo>) -> Unit = {}
+    onReorder:            (List<AppInfo>) -> Unit = {},
+    canScrollUpRef:       Array<() -> Boolean>? = null
 ) {
     // ── Drag & drop reorder ───────────────────────────────────────────────
     // App এর উপর long press করে ধরে রাখলে app উঠে আসে → আঙুলের সাথে সরান → ছাড়লে ওই জায়গায় বসে যায়।
     // Long press করে না নড়িয়ে ছেড়ে দিলে আগের মতো options menu খোলে (rename / remove ...)।
     val listState = rememberLazyListState()
+    SideEffect { canScrollUpRef?.set(0) { listState.canScrollBackward } }
     val haptic    = LocalHapticFeedback.current
     val currentOnReorder   by rememberUpdatedState(onReorder)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
@@ -2304,6 +2339,17 @@ private fun launchApp(context: Context, packageName: String) {
         intent?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (intent != null) context.startActivity(intent)
     } catch (_: Exception) {}
+}
+
+private fun expandNotificationPanel(context: Context) {
+    try {
+        val statusBar = context.getSystemService("statusbar") ?: return
+        Class.forName("android.app.StatusBarManager")
+            .getMethod("expandNotificationsPanel")
+            .invoke(statusBar)
+    } catch (e: Exception) {
+        android.util.Log.w("MinimalistLauncher", "Notification panel expand failed", e)
+    }
 }
 
 private fun launchDialer(context: Context) {
