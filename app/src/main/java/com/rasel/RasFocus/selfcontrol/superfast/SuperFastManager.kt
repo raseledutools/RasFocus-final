@@ -1,9 +1,11 @@
 package com.rasel.RasFocus.selfcontrol.superfast
 
 import android.app.ActivityManager
+import android.content.ContentResolver
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import java.io.File
 
 /**
  * SuperFastManager — Quick Settings "Super Fast" tile এর logic।
@@ -11,13 +13,14 @@ import android.provider.Settings
  * দুইটি mode:
  *  NORMAL    — সব animation বন্ধ + background apps বন্ধ + bg process limit + Battery Saver (রঙ যেমন আছে তেমন)
  *  GRAYSCALE — উপরেরটা + পুরো ডিসপ্লে grayscale (B&W)
+ *  ULTRA     — NORMAL + Sync বন্ধ, Haptic বন্ধ, Fast DNS, Screen timeout ১৫s, Cache clear (রঙ স্বাভাবিক)
  *
  * একবার ADB দিয়ে permission দিতে হবে:
  *   adb shell pm grant com.rasel.RasFocus android.permission.WRITE_SECURE_SETTINGS
  */
 object SuperFastManager {
 
-    enum class Mode { NORMAL, GRAYSCALE }
+    enum class Mode { NORMAL, GRAYSCALE, ULTRA }
 
     private const val PREFS = "super_fast_prefs"
     private const val KEY_ACTIVE = "active"
@@ -30,6 +33,12 @@ object SuperFastManager {
     private const val KEY_OLD_DALT_MODE = "old_daltonizer_mode"
     private const val KEY_OLD_BG_LIMIT = "old_bg_limit"
     private const val KEY_OLD_LOW_POWER = "old_low_power"
+    private const val KEY_ULTRA_APPLIED = "ultra_applied"
+    private const val KEY_OLD_SYNC = "old_sync"
+    private const val KEY_OLD_HAPTIC = "old_haptic"
+    private const val KEY_OLD_TIMEOUT = "old_screen_timeout"
+    private const val KEY_OLD_DNS_MODE = "old_dns_mode"
+    private const val KEY_OLD_DNS_HOST = "old_dns_host"
 
     private const val WINDOW_ANIM = "window_animation_scale"
     private const val TRANSITION_ANIM = "transition_animation_scale"
@@ -103,6 +112,9 @@ object SuperFastManager {
 
         // ③ Background apps বন্ধ
         killBackgroundApps(ctx)
+
+        // ④ ULTRA extras
+        if (mode == Mode.ULTRA) applyUltraExtras(ctx)
         return true
     }
 
@@ -125,7 +137,82 @@ object SuperFastManager {
         } catch (_: SecurityException) {
             // permission চলে গেলে অন্তত state clear করি
         }
+        restoreUltraExtras(ctx)
         prefs.edit().putBoolean(KEY_ACTIVE, false).putBoolean(KEY_SAVED, false).apply()
+    }
+
+    // ─── ULTRA extras ────────────────────────────────────────────────────
+
+    private fun applyUltraExtras(ctx: Context) {
+        val cr = ctx.contentResolver
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_ULTRA_APPLIED, true).apply()
+
+        // Auto-sync বন্ধ
+        try {
+            prefs.edit().putBoolean(KEY_OLD_SYNC, ContentResolver.getMasterSyncAutomatically()).apply()
+            ContentResolver.setMasterSyncAutomatically(false)
+        } catch (_: Exception) {}
+
+        // Fast DNS (Private DNS — Cloudflare)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                prefs.edit()
+                    .putString(KEY_OLD_DNS_MODE, Settings.Global.getString(cr, "private_dns_mode") ?: "")
+                    .putString(KEY_OLD_DNS_HOST, Settings.Global.getString(cr, "private_dns_specifier") ?: "")
+                    .apply()
+                Settings.Global.putString(cr, "private_dns_mode", "hostname")
+                Settings.Global.putString(cr, "private_dns_specifier", "one.one.one.one")
+            } catch (_: Exception) {}
+        }
+
+        // Haptic বন্ধ + Screen timeout ১৫s (Settings.System — WRITE_SETTINGS access লাগে)
+        if (Settings.System.canWrite(ctx)) {
+            try {
+                prefs.edit()
+                    .putInt(KEY_OLD_HAPTIC, Settings.System.getInt(cr, "haptic_feedback_enabled", 1))
+                    .putInt(KEY_OLD_TIMEOUT, Settings.System.getInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, 60_000))
+                    .apply()
+                Settings.System.putInt(cr, "haptic_feedback_enabled", 0)
+                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, 15_000)
+            } catch (_: Exception) {}
+        }
+
+        // RasFocus এর নিজের cache মুছি
+        try {
+            deleteRecursive(ctx.cacheDir)
+            ctx.externalCacheDir?.let { deleteRecursive(it) }
+        } catch (_: Exception) {}
+    }
+
+    private fun restoreUltraExtras(ctx: Context) {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_ULTRA_APPLIED, false)) return
+        val cr = ctx.contentResolver
+
+        try { ContentResolver.setMasterSyncAutomatically(prefs.getBoolean(KEY_OLD_SYNC, true)) } catch (_: Exception) {}
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val oldMode = prefs.getString(KEY_OLD_DNS_MODE, "").orEmpty().ifEmpty { "opportunistic" }
+                Settings.Global.putString(cr, "private_dns_mode", oldMode)
+                Settings.Global.putString(cr, "private_dns_specifier", prefs.getString(KEY_OLD_DNS_HOST, "").orEmpty())
+            } catch (_: Exception) {}
+        }
+
+        if (Settings.System.canWrite(ctx)) {
+            try {
+                Settings.System.putInt(cr, "haptic_feedback_enabled", prefs.getInt(KEY_OLD_HAPTIC, 1))
+                Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, prefs.getInt(KEY_OLD_TIMEOUT, 60_000))
+            } catch (_: Exception) {}
+        }
+
+        prefs.edit().putBoolean(KEY_ULTRA_APPLIED, false).apply()
+    }
+
+    private fun deleteRecursive(f: File) {
+        if (f.isDirectory) f.listFiles()?.forEach { deleteRecursive(it) }
+        f.delete()
     }
 
     /** Background এ থাকা অন্য সব app kill (KILL_BACKGROUND_PROCESSES — normal permission)। */

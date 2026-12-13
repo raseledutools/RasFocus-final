@@ -23,9 +23,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
 /**
- * Super Fast tile ট্যাপ করলে এই dialog আসে — ২টি option:
+ * Super Fast tile ট্যাপ করলে এই dialog আসে — ৩টি option:
  *  ① Super Fast (Normal display)
  *  ② Super Fast + Grayscale display
+ *  ③ Ultra Super Fast (Sync/Haptic বন্ধ, Fast DNS, Screen timeout, Cache clear)
  */
 class SuperFastModeActivity : ComponentActivity() {
 
@@ -86,6 +87,15 @@ private fun SuperFastDialog(onDismiss: () -> Unit) {
                     subtitle = "উপরের সব + পুরো ডিসপ্লে সাদা-কালো",
                     borderColor = Color(0xFF9E9E9E)
                 ) { start(SuperFastManager.Mode.GRAYSCALE) }
+
+                Spacer(Modifier.height(10.dp))
+
+                ModeCard(
+                    emoji = "🔥",
+                    title = "আলট্রা সুপারফাস্ট",
+                    subtitle = "Super Fast + Sync বন্ধ, Haptic বন্ধ, Fast DNS, Screen timeout ১৫ সেকেন্ড, Cache মুছে ফেলা",
+                    borderColor = Color(0xFFFF5722)
+                ) { start(SuperFastManager.Mode.ULTRA) }
 
                 Spacer(Modifier.height(14.dp))
                 Text(

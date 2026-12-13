@@ -11,7 +11,7 @@ import androidx.annotation.RequiresApi
 /**
  * Quick Settings tile — Super Fast।
  *
- * বন্ধ থাকলে ট্যাপ → SuperFastModeActivity (২টি option)
+ * বন্ধ থাকলে ট্যাপ → SuperFastModeActivity (৩টি option)
  * চালু থাকলে ট্যাপ → সরাসরি বন্ধ হয়ে আগের অবস্থায় ফেরে
  */
 @RequiresApi(Build.VERSION_CODES.N)
@@ -61,8 +61,11 @@ class SuperFastTileService : TileService() {
             label = "Super Fast"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 subtitle = if (on) {
-                    if (SuperFastManager.getMode(applicationContext) == SuperFastManager.Mode.GRAYSCALE)
-                        "Grayscale" else "চালু"
+                    when (SuperFastManager.getMode(applicationContext)) {
+                        SuperFastManager.Mode.GRAYSCALE -> "Grayscale"
+                        SuperFastManager.Mode.ULTRA -> "Ultra"
+                        else -> "চালু"
+                    }
                 } else "বন্ধ"
             }
             updateTile()
