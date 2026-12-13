@@ -74,7 +74,7 @@ private fun SuperFastDialog(onDismiss: () -> Unit) {
                 ModeCard(
                     emoji = "⚡",
                     title = "Super Fast",
-                    subtitle = "সব animation বন্ধ + background apps বন্ধ (রঙ যেমন আছে তেমন)",
+                    subtitle = "সব animation বন্ধ + background apps বন্ধ + Battery Saver (রঙ যেমন আছে তেমন)",
                     borderColor = Color(0xFF4CAF50)
                 ) { start(SuperFastManager.Mode.NORMAL) }
 

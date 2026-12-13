@@ -9,7 +9,7 @@ import android.provider.Settings
  * SuperFastManager — Quick Settings "Super Fast" tile এর logic।
  *
  * দুইটি mode:
- *  NORMAL    — সব animation বন্ধ + background apps বন্ধ (রঙ যেমন আছে তেমন)
+ *  NORMAL    — সব animation বন্ধ + background apps বন্ধ + bg process limit + Battery Saver (রঙ যেমন আছে তেমন)
  *  GRAYSCALE — উপরেরটা + পুরো ডিসপ্লে grayscale (B&W)
  *
  * একবার ADB দিয়ে permission দিতে হবে:
@@ -28,12 +28,16 @@ object SuperFastManager {
     private const val KEY_OLD_ANM = "old_animator_scale"
     private const val KEY_OLD_DALT_EN = "old_daltonizer_enabled"
     private const val KEY_OLD_DALT_MODE = "old_daltonizer_mode"
+    private const val KEY_OLD_BG_LIMIT = "old_bg_limit"
+    private const val KEY_OLD_LOW_POWER = "old_low_power"
 
     private const val WINDOW_ANIM = "window_animation_scale"
     private const val TRANSITION_ANIM = "transition_animation_scale"
     private const val ANIMATOR_SCALE = "animator_duration_scale"
     private const val DALTONIZER_ENABLED = "accessibility_display_daltonizer_enabled"
     private const val DALTONIZER_MODE = "accessibility_display_daltonizer"
+    private const val BG_PROCESS_LIMIT = "background_app_limit"   // 0 = standard, 2 = সর্বোচ্চ ২টি
+    private const val LOW_POWER = "low_power"                     // Battery Saver
 
     fun isActive(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACTIVE, false)
@@ -67,6 +71,8 @@ object SuperFastManager {
                     putFloat(KEY_OLD_ANM, Settings.Global.getFloat(cr, ANIMATOR_SCALE, 1f))
                     putInt(KEY_OLD_DALT_EN, Settings.Secure.getInt(cr, DALTONIZER_ENABLED, 0))
                     putInt(KEY_OLD_DALT_MODE, Settings.Secure.getInt(cr, DALTONIZER_MODE, -1))
+                    putInt(KEY_OLD_BG_LIMIT, Settings.Global.getInt(cr, BG_PROCESS_LIMIT, 0))
+                    putInt(KEY_OLD_LOW_POWER, Settings.Global.getInt(cr, LOW_POWER, 0))
                     putBoolean(KEY_SAVED, true)
                     apply()
                 }
@@ -76,6 +82,10 @@ object SuperFastManager {
             Settings.Global.putFloat(cr, WINDOW_ANIM, 0f)
             Settings.Global.putFloat(cr, TRANSITION_ANIM, 0f)
             Settings.Global.putFloat(cr, ANIMATOR_SCALE, 0f)
+
+            // ①b Background process limit = 2, Battery Saver চালু
+            Settings.Global.putInt(cr, BG_PROCESS_LIMIT, 2)
+            Settings.Global.putInt(cr, LOW_POWER, 1)
 
             // ② Grayscale (শুধু GRAYSCALE mode এ)
             if (mode == Mode.GRAYSCALE) {
@@ -104,6 +114,9 @@ object SuperFastManager {
             Settings.Global.putFloat(cr, WINDOW_ANIM, prefs.getFloat(KEY_OLD_WIN, 1f).coerceAtLeast(0f))
             Settings.Global.putFloat(cr, TRANSITION_ANIM, prefs.getFloat(KEY_OLD_TRN, 1f).coerceAtLeast(0f))
             Settings.Global.putFloat(cr, ANIMATOR_SCALE, prefs.getFloat(KEY_OLD_ANM, 1f).coerceAtLeast(0f))
+
+            Settings.Global.putInt(cr, BG_PROCESS_LIMIT, prefs.getInt(KEY_OLD_BG_LIMIT, 0))
+            Settings.Global.putInt(cr, LOW_POWER, prefs.getInt(KEY_OLD_LOW_POWER, 0))
 
             val oldEnabled = prefs.getInt(KEY_OLD_DALT_EN, 0)
             val oldMode = prefs.getInt(KEY_OLD_DALT_MODE, -1)
