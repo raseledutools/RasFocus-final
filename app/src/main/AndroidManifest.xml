@@ -751,6 +751,27 @@
         </intent-filter>
     </service>
 
+    <!-- ✅ SuperFastTileService — Quick Settings tile: Super Fast.
+         Tap → 2 options: Super Fast (normal display) / Super Fast + Grayscale.
+         সব animation বন্ধ + background apps kill; আবার tap করলে আগের অবস্থায় ফেরে।
+         Requires: adb shell pm grant com.rasel.RasFocus android.permission.WRITE_SECURE_SETTINGS -->
+    <service
+        android:name=".selfcontrol.superfast.SuperFastTileService"
+        android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+        android:exported="true"
+        android:icon="@drawable/ic_tile_superfast"
+        android:label="Super Fast">
+        <intent-filter>
+            <action android:name="android.service.quicksettings.action.QS_TILE" />
+        </intent-filter>
+    </service>
+
+    <activity
+        android:name=".selfcontrol.superfast.SuperFastModeActivity"
+        android:exported="false"
+        android:theme="@android:style/Theme.Translucent.NoTitleBar"
+        android:excludeFromRecents="true" />
+
     <!-- ✅ Unified Blocker Service (UnifiedBlockerService.kt) — adult, website, reels, shorts, app block -->
     <!-- FIX: foregroundServiceType added — without it, onServiceConnected()'s startForeground()
          call throws MissingForegroundServiceTypeException on Android 14+ the moment the user

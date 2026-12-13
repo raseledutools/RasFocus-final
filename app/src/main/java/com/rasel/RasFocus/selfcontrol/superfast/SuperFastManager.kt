@@ -1,0 +1,148 @@
+package com.rasel.RasFocus.selfcontrol.superfast
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import android.provider.Settings
+
+/**
+ * SuperFastManager — Quick Settings "Super Fast" tile এর logic।
+ *
+ * দুইটি mode:
+ *  NORMAL    — সব animation বন্ধ + background apps বন্ধ (রঙ যেমন আছে তেমন)
+ *  GRAYSCALE — উপরেরটা + পুরো ডিসপ্লে grayscale (B&W)
+ *
+ * একবার ADB দিয়ে permission দিতে হবে:
+ *   adb shell pm grant com.rasel.RasFocus android.permission.WRITE_SECURE_SETTINGS
+ */
+object SuperFastManager {
+
+    enum class Mode { NORMAL, GRAYSCALE }
+
+    private const val PREFS = "super_fast_prefs"
+    private const val KEY_ACTIVE = "active"
+    private const val KEY_MODE = "mode"
+    private const val KEY_SAVED = "saved"
+    private const val KEY_OLD_WIN = "old_window_anim"
+    private const val KEY_OLD_TRN = "old_transition_anim"
+    private const val KEY_OLD_ANM = "old_animator_scale"
+    private const val KEY_OLD_DALT_EN = "old_daltonizer_enabled"
+    private const val KEY_OLD_DALT_MODE = "old_daltonizer_mode"
+
+    private const val WINDOW_ANIM = "window_animation_scale"
+    private const val TRANSITION_ANIM = "transition_animation_scale"
+    private const val ANIMATOR_SCALE = "animator_duration_scale"
+    private const val DALTONIZER_ENABLED = "accessibility_display_daltonizer_enabled"
+    private const val DALTONIZER_MODE = "accessibility_display_daltonizer"
+
+    fun isActive(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACTIVE, false)
+
+    fun getMode(ctx: Context): Mode = try {
+        Mode.valueOf(
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_MODE, Mode.NORMAL.name) ?: Mode.NORMAL.name
+        )
+    } catch (_: Exception) { Mode.NORMAL }
+
+    /** WRITE_SECURE_SETTINGS grant আছে কিনা। */
+    fun hasPermission(ctx: Context): Boolean =
+        ctx.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /**
+     * চালু করো। Permission না থাকলে false return করে (কিছুই বদলায় না)।
+     */
+    fun activate(ctx: Context, mode: Mode): Boolean {
+        if (!hasPermission(ctx)) return false
+        val cr = ctx.contentResolver
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        try {
+            // আগের মান একবারই save করি (আবার activate করলে original হারাবে না)
+            if (!prefs.getBoolean(KEY_SAVED, false)) {
+                prefs.edit().apply {
+                    putFloat(KEY_OLD_WIN, Settings.Global.getFloat(cr, WINDOW_ANIM, 1f))
+                    putFloat(KEY_OLD_TRN, Settings.Global.getFloat(cr, TRANSITION_ANIM, 1f))
+                    putFloat(KEY_OLD_ANM, Settings.Global.getFloat(cr, ANIMATOR_SCALE, 1f))
+                    putInt(KEY_OLD_DALT_EN, Settings.Secure.getInt(cr, DALTONIZER_ENABLED, 0))
+                    putInt(KEY_OLD_DALT_MODE, Settings.Secure.getInt(cr, DALTONIZER_MODE, -1))
+                    putBoolean(KEY_SAVED, true)
+                    apply()
+                }
+            }
+
+            // ① সব animation বন্ধ
+            Settings.Global.putFloat(cr, WINDOW_ANIM, 0f)
+            Settings.Global.putFloat(cr, TRANSITION_ANIM, 0f)
+            Settings.Global.putFloat(cr, ANIMATOR_SCALE, 0f)
+
+            // ② Grayscale (শুধু GRAYSCALE mode এ)
+            if (mode == Mode.GRAYSCALE) {
+                Settings.Secure.putInt(cr, DALTONIZER_MODE, 0)
+                Settings.Secure.putInt(cr, DALTONIZER_ENABLED, 1)
+            } else {
+                // NORMAL mode এ আগের grayscale থেকে switch করলে রঙ ফেরাই
+                Settings.Secure.putInt(cr, DALTONIZER_ENABLED, 0)
+            }
+        } catch (_: SecurityException) {
+            return false
+        }
+
+        prefs.edit().putBoolean(KEY_ACTIVE, true).putString(KEY_MODE, mode.name).apply()
+
+        // ③ Background apps বন্ধ
+        killBackgroundApps(ctx)
+        return true
+    }
+
+    /** বন্ধ করো — সব আগের অবস্থায় ফেরে। */
+    fun deactivate(ctx: Context) {
+        val cr = ctx.contentResolver
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        try {
+            Settings.Global.putFloat(cr, WINDOW_ANIM, prefs.getFloat(KEY_OLD_WIN, 1f).coerceAtLeast(0f))
+            Settings.Global.putFloat(cr, TRANSITION_ANIM, prefs.getFloat(KEY_OLD_TRN, 1f).coerceAtLeast(0f))
+            Settings.Global.putFloat(cr, ANIMATOR_SCALE, prefs.getFloat(KEY_OLD_ANM, 1f).coerceAtLeast(0f))
+
+            val oldEnabled = prefs.getInt(KEY_OLD_DALT_EN, 0)
+            val oldMode = prefs.getInt(KEY_OLD_DALT_MODE, -1)
+            if (oldMode != -1) Settings.Secure.putInt(cr, DALTONIZER_MODE, oldMode)
+            Settings.Secure.putInt(cr, DALTONIZER_ENABLED, oldEnabled)
+        } catch (_: SecurityException) {
+            // permission চলে গেলে অন্তত state clear করি
+        }
+        prefs.edit().putBoolean(KEY_ACTIVE, false).putBoolean(KEY_SAVED, false).apply()
+    }
+
+    /** Background এ থাকা অন্য সব app kill (KILL_BACKGROUND_PROCESSES — normal permission)। */
+    fun killBackgroundApps(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val own = ctx.packageName
+            val pm = ctx.packageManager
+            val launcherPkg = try {
+                val i = android.content.Intent(android.content.Intent.ACTION_MAIN)
+                    .addCategory(android.content.Intent.CATEGORY_HOME)
+                pm.resolveActivity(i, 0)?.activityInfo?.packageName
+            } catch (_: Exception) { null }
+
+            val pkgs = mutableSetOf<String>()
+            am.runningAppProcesses
+                ?.filter { it.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE }
+                ?.forEach { p -> p.pkgList?.let { pkgs.addAll(it) } }
+
+            // Android 10+ এ runningAppProcesses সীমিত — installed app গুলোতেও চেষ্টা করি
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                pm.getInstalledApplications(0)
+                    .filter { (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0 }
+                    .forEach { pkgs.add(it.packageName) }
+            }
+
+            pkgs.filter { it != own && it != launcherPkg && !it.startsWith("com.android.") }
+                .forEach { pkg ->
+                    try { am.killBackgroundProcesses(pkg) } catch (_: Exception) {}
+                }
+        } catch (_: Exception) {}
+    }
+}
