@@ -80,8 +80,46 @@ data class InstalledAppItem(
     val name: String,
     val packageName: String,
     val icon: Drawable,
-    val isSystemApp: Boolean
+    val isSystemApp: Boolean,
+    val isInstalled: Boolean = true
 )
+
+// ইনস্টল করা নেই এমন জনপ্রিয় Social Media app — আগে থেকেই লক লিস্টে রাখা যাবে
+private val SOCIAL_APP_SUGGESTIONS = listOf(
+    "Facebook" to "com.facebook.katana",
+    "Facebook Lite" to "com.facebook.lite",
+    "Messenger" to "com.facebook.orca",
+    "Messenger Lite" to "com.facebook.mlite",
+    "Instagram" to "com.instagram.android",
+    "Instagram Lite" to "com.instagram.lite",
+    "Threads" to "com.instagram.barcelona",
+    "TikTok" to "com.zhiliaoapp.musically",
+    "Snapchat" to "com.snapchat.android",
+    "WhatsApp" to "com.whatsapp",
+    "WhatsApp Business" to "com.whatsapp.w4b",
+    "Telegram" to "org.telegram.messenger",
+    "X (Twitter)" to "com.twitter.android",
+    "Reddit" to "com.reddit.frontpage",
+    "Pinterest" to "com.pinterest",
+    "Discord" to "com.discord",
+    "LinkedIn" to "com.linkedin.android",
+    "Likee" to "video.like",
+    "IMO" to "com.imo.android.imoim"
+)
+
+private val SOCIAL_COLORS = listOf(
+    0xFF1877F2.toInt(), 0xFFE1306C.toInt(), 0xFF25D366.toInt(), 0xFF0088CC.toInt(),
+    0xFFFF4500.toInt(), 0xFF000000.toInt(), 0xFF5865F2.toInt(), 0xFFE60023.toInt()
+)
+
+private fun placeholderIcon(name: String, packageName: String): Drawable {
+    val color = SOCIAL_COLORS[(packageName.hashCode() and 0x7FFFFFFF) % SOCIAL_COLORS.size]
+    return android.graphics.drawable.GradientDrawable().apply {
+        shape = android.graphics.drawable.GradientDrawable.OVAL
+        setColor(color)
+        setSize(96, 96)
+    }
+}
 
 // ==========================================
 // 3. MAIN INDIVIDUAL APP LOCK SCREEN
@@ -103,6 +141,10 @@ fun IndividualAppLockScreen(navController: NavController) {
     // Permission states
     var hasUsagePerm   by remember { mutableStateOf(BlockingManager.hasUsageStatsPermission(context)) }
     var hasOverlayPerm by remember { mutableStateOf(BlockingManager.hasOverlayPermission(context)) }
+
+    // নতুন app install বন্ধ রাখার toggle (Extreme Block এর blockNewApps pref এর সাথে একই)
+    val blockerPrefs = remember { BlockerPrefs(context) }
+    var blockNewInstalls by remember { mutableStateOf(blockerPrefs.blockNewApps) }
 
     // Settings থেকে ফিরলে recheck
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -157,8 +199,22 @@ fun IndividualAppLockScreen(navController: NavController) {
                     )
                 }
             
+            // সিস্টেম সহ সব installed package — এর বাইরের social app গুলো suggestion হিসেবে দেখাবে
+            val allInstalledPkgs = pm.getInstalledApplications(0).map { it.packageName }.toSet()
+            val notInstalled = SOCIAL_APP_SUGGESTIONS
+                .filter { (_, pkg) -> pkg !in allInstalledPkgs }
+                .map { (name, pkg) ->
+                    InstalledAppItem(
+                        name = name,
+                        packageName = pkg,
+                        icon = placeholderIcon(name, pkg),
+                        isSystemApp = false,
+                        isInstalled = false
+                    )
+                }
+
             withContext(Dispatchers.Main) {
-                installedApps = apps
+                installedApps = apps + notInstalled
                 isLoading = false
             }
         }
@@ -469,6 +525,50 @@ fun IndividualAppLockScreen(navController: NavController) {
                 Spacer(Modifier.height(8.dp))
             }
 
+            // ===== নতুন app install বন্ধ করার অপশন =====
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (blockNewInstalls) Color(0xFFFEF2F2) else Color.White
+                ),
+                border = BorderStroke(1.dp, if (blockNewInstalls) Color(0xFFFCA5A5) else Color(0xFFE5E7EB))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("নতুন App Install বন্ধ", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = DarkText)
+                        Text(
+                            "চালু থাকলে Play Store/APK থেকে নতুন app install করা যাবে না। (Extreme Block Accessibility চালু থাকতে হবে)",
+                            fontSize = 11.sp, color = GrayText
+                        )
+                    }
+                    Switch(
+                        checked = blockNewInstalls,
+                        onCheckedChange = { want ->
+                            if (!want && lockedConfigs.values.any { it.isActive }) {
+                                Toast.makeText(context, "কোনো App Lock চালু থাকলে এটা বন্ধ করা যাবে না", Toast.LENGTH_LONG).show()
+                            } else {
+                                blockNewInstalls = want
+                                blockerPrefs.blockNewApps = want
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFFDC2626),
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFFD1D5DB)
+                        ),
+                        modifier = Modifier.scale(0.75f)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
             OutlinedTextField(
                 value = searchQuery, 
                 onValueChange = { searchQuery = it },
@@ -642,6 +742,13 @@ fun AppLockRowItem(
                     color = if (isLocked) PrimaryTeal else GrayText,
                     fontWeight = if (isLocked) FontWeight.SemiBold else FontWeight.Normal
                 )
+                if (!app.isInstalled) {
+                    Text(
+                        text = "ইনস্টল করা নেই — install হলে auto lock হবে",
+                        fontSize = 10.sp,
+                        color = Color(0xFFD97706)
+                    )
+                }
             }
             
             // Settings Icon (Right Side)
